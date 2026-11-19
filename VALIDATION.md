@@ -297,7 +297,7 @@ rotation and the two-robot layout in 05 are still unexercised. The
 
 ## Bugs this testing found and fixed
 
-Twenty-one. Every one passed local syntax and logic review and still failed
+Twenty-two. Every one passed local syntax and logic review and still failed
 on real hardware. Listed worst-first.
 
 ### Would have broken an install
@@ -381,6 +381,20 @@ on real hardware. Listed worst-first.
     `${OCP_AIRGAP_ROOT}/.binaries-transferred`.
 21. **The size estimator sampled a heavy-tailed distribution** and swung
     2.5× between runs; see above.
+
+### Found on 2026-11-19, composing a 4.22 virtualization mirror
+
+22. **`13-catalog.sh` called real packages missing.** It read only
+    `<package>/catalog.json`, but a file-based catalog may use any file
+    names, and 34 of the 151 packages in the 4.22 Red Hat catalog do not
+    have a `catalog.json`: `netobserv-operator` ships `index.json`, ODF one
+    file per bundle plus `package.json` and `channel-*.json`, ACM only YAML.
+    `--check` failed `netobserv-operator` as `PACKAGE NOT IN CATALOG` while
+    the package sat in the cache with a valid `stable` channel. It now reads
+    every `.json` and `.yaml` under the package directory, and says it cannot
+    read a YAML-only package when PyYAML is missing instead of calling it
+    absent. Re-checked against netobserv, ODF and ACM, with and without
+    PyYAML.
 
 ### fapolicyd blocks interpreters, not just binaries
 

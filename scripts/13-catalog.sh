@@ -52,6 +52,48 @@ fi
 
 mode="${1:---check}"
 
+# --- reading a package's FBC -----------------------------------------------
+#
+# A package directory holds its file-based catalog under ANY file names, and
+# about a quarter of the Red Hat catalog does not use a single catalog.json:
+# netobserv-operator ships index.json, ODF one file per bundle plus
+# package.json and channel-*.json, a few packages YAML. Reading only
+# catalog.json reported every one of those as "PACKAGE NOT IN CATALOG".
+#
+# Prepended to each Python heredoc below rather than written to a file:
+# fapolicyd lets an interpreter read code from stdin, not from an untrusted
+# file (docs/appendix-fips-stig.md).
+FBC_READER=$(cat <<'PY'
+import json, os
+
+def fbc_read(pkgdir):
+    """(objects, unreadable_yaml_files) for every FBC file under pkgdir."""
+    objs, unreadable = [], []
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
+    for root, _, files in os.walk(pkgdir):
+        for name in sorted(files):
+            path = os.path.join(root, name)
+            if name.endswith(".json"):
+                buf = open(path).read(); dec = json.JSONDecoder(); i = 0
+                while i < len(buf):
+                    while i < len(buf) and buf[i] in " \n\r\t":
+                        i += 1
+                    if i >= len(buf):
+                        break
+                    o, i = dec.raw_decode(buf, i)
+                    if isinstance(o, dict):
+                        objs.append(o)
+            elif name.endswith((".yaml", ".yml")):
+                if yaml is None:
+                    unreadable.append(name); continue
+                objs.extend(o for o in yaml.safe_load_all(open(path)) if isinstance(o, dict))
+    return objs, unreadable
+PY
+)
+
 case "${mode}" in
   --list)
     filter="${2:-}"
@@ -70,26 +112,19 @@ PY
     [[ -f "${IMAGESET_CONFIG}" ]] \
       || die "No ImageSetConfiguration at ${IMAGESET_CONFIG}. Build one first (docs/02-plan-your-content.md)."
     info "Validating ${IMAGESET_CONFIG} against ${CATALOG}"
-    python3 - "${FBC_DIR}" "${IMAGESET_CONFIG}" <<'PY'
+    { printf '%s\n' "${FBC_READER}"; cat <<'PY'; } | python3 - "${FBC_DIR}" "${IMAGESET_CONFIG}"
 import json, os, re, sys
 fbc, cfg = sys.argv[1], sys.argv[2]
 
 def channels(pkg):
-    f = os.path.join(fbc, pkg, "catalog.json")
-    if not os.path.exists(f):
-        return None, None
-    buf = open(f).read(); dec = json.JSONDecoder(); i = 0; ch = []; default = None
-    while i < len(buf):
-        while i < len(buf) and buf[i] in " \n\r\t":
-            i += 1
-        if i >= len(buf):
-            break
-        o, i = dec.raw_decode(buf, i)
-        if o.get("schema") == "olm.package":
-            default = o.get("defaultChannel")
-        elif o.get("schema") == "olm.channel":
-            ch.append(o["name"])
-    return default, sorted(set(ch))
+    """(default, channels, unreadable). channels is None if no such package."""
+    d = os.path.join(fbc, pkg)
+    if not os.path.isdir(d):
+        return None, None, []
+    objs, unreadable = fbc_read(d)
+    default = next((o.get("defaultChannel") for o in objs if o.get("schema") == "olm.package"), None)
+    ch = sorted({o["name"] for o in objs if o.get("schema") == "olm.channel"})
+    return default, ch, unreadable
 
 # Pull (package, [channels]) out of the operators section. PyYAML when
 # available; otherwise an indentation-aware fallback, because the registry
@@ -125,9 +160,12 @@ bad = 0
 print(f"\n  {'package':<34}{'channel':<16}verdict")
 print("  " + "-" * 76)
 for name, chans in wanted:
-    default, have = channels(name)
+    default, have, unreadable = channels(name)
     if have is None:
         print(f"  {name:<34}{'':<16}PACKAGE NOT IN CATALOG"); bad += 1
+        continue
+    if not have and unreadable:
+        print(f"  {name:<34}{'':<16}CANNOT READ -- YAML catalog, install python3-pyyaml"); bad += 1
         continue
     if not chans:
         print(f"  {name:<34}{'(none given)':<16}OK -- defaults to {default}")
@@ -154,11 +192,11 @@ PY
 
   *)
     pkg="${mode}"
-    python3 - "${FBC_DIR}" "${pkg}" <<'PY'
+    { printf '%s\n' "${FBC_READER}"; cat <<'PY'; } | python3 - "${FBC_DIR}" "${pkg}"
 import json, os, sys
 fbc, pkg = sys.argv[1], sys.argv[2]
-f = os.path.join(fbc, pkg, "catalog.json")
-if not os.path.exists(f):
+d = os.path.join(fbc, pkg)
+if not os.path.isdir(d):
     cands = [p for p in sorted(os.listdir(fbc)) if pkg.lower() in p.lower()]
     print(f"  No package named '{pkg}' in the catalog.")
     if cands:
@@ -166,18 +204,16 @@ if not os.path.exists(f):
         for c in cands[:10]:
             print("   ", c)
     sys.exit(1)
-buf = open(f).read(); dec = json.JSONDecoder(); i = 0
+objs, unreadable = fbc_read(d)
 default = None; chans = {}
-while i < len(buf):
-    while i < len(buf) and buf[i] in " \n\r\t":
-        i += 1
-    if i >= len(buf):
-        break
-    o, i = dec.raw_decode(buf, i)
+for o in objs:
     if o.get("schema") == "olm.package":
         default = o.get("defaultChannel")
     elif o.get("schema") == "olm.channel":
-        chans[o["name"]] = [e["name"] for e in o.get("entries", [])]
+        chans.setdefault(o["name"], []).extend(e["name"] for e in o.get("entries", []))
+if not chans and unreadable:
+    print(f"  {pkg}: catalog is YAML ({', '.join(unreadable)}); install python3-pyyaml to read it.")
+    sys.exit(1)
 print(f"\n  package: {pkg}")
 print(f"  default channel: {default}\n")
 for name in sorted(chans):
