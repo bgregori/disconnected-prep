@@ -23,6 +23,7 @@ Composable fragments assembled into a single ImageSetConfiguration by
 | `backup-oadp` | OADP / Velero |
 | `gitops` | OpenShift GitOps (Argo CD) |
 | `security-acs` | Advanced Cluster Security |
+| `network-observability` | Network Observability — eBPF flows and packet-drop reasons |
 
 **Read the profile file, not just the row above.** Several document
 obligations they create for the install side — `virtualization.yaml` in

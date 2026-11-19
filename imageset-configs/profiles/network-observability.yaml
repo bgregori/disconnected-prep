@@ -1,0 +1,32 @@
+# Summary: Network Observability (NetObserv) -- eBPF flow and packet-drop visibility.
+#
+# An eBPF agent on every node exports network flows to a FlowCollector. In a
+# disconnected cluster the useful part is diagnosis: with the PacketDrop
+# feature enabled, the console shows which flows the kernel or OVS dropped and
+# why -- including drops inside OVN that never reach a pod and so leave
+# nothing to tcpdump.
+#
+# Install-side notes worth carrying into the handoff:
+#
+#   - Loki is optional. A FlowCollector with spec.loki.enable: false keeps
+#     metrics and the console's traffic views and stores no flow logs, which
+#     avoids mirroring and running a log store. Add the Loki operator and an
+#     object store only if you need flow history.
+#
+#   - PacketDrop needs a privileged eBPF agent
+#     (spec.agent.ebpf.privileged: true). Decide whether that is acceptable
+#     before relying on it in an accredited environment.
+#
+# The agent, flowlogs-pipeline and console plugin images are related images
+# of the bundle, so nothing is listed under additionalImages.
+#
+# Confirm for your own catalog version before mirroring:
+#   ./scripts/13-catalog.sh netobserv-operator
+
+# >>> operators
+    - catalog: registry.redhat.io/redhat/redhat-operator-index:v${OCP_MINOR}
+      packages:
+        - name: netobserv-operator
+          channels:
+            - name: stable
+# <<< operators
