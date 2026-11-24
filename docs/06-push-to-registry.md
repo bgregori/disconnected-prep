@@ -176,6 +176,44 @@ your own registry under load, reduce concurrency:
 A 2 vCPU Quay serving a token request per image is the usual reason a
 self-hosted registry gets flaky partway through a large push.
 
+### Pre-create repositories
+
+The race needs a namespace or repository that does not exist yet. Create
+them all first, one at a time, and there is nothing left to race on:
+
+```sh
+# ===== RUN ON: REGISTRY HOST =====
+DRY_RUN=true ./scripts/58-precreate-repos.sh   # report what is missing
+./scripts/58-precreate-repos.sh                # create it
+```
+
+`PRECREATE_REPOS="true"` in `config/prep.env` makes `60-push-to-registry.sh`
+run it before every push; a failure there is a warning, and the push then
+creates repositories itself as before.
+
+The list comes from the archive itself: oc-mirror's archive carries its
+local registry's metadata under `docker/registry/v2/repositories/<path>`,
+and `<path>` is the destination path under `docker://host:port/` (without
+`--max-nested-paths`). Listing a tar reads headers only, two seconds for
+41 GB. The script signs in to the Quay API (`/api/v1/signin`, same user and
+password as the push, read from `MIRROR_PULL_SECRET` at run time), creates
+missing organizations (`POST /api/v1/organization/`), then missing
+repositories (`POST /api/v1/repository`). Checking 350 repositories against
+mirror-registry 1.3.9 (Quay 3.8) takes about 35 seconds.
+
+Where the push time goes, measured on the 2 vCPU host (t3.large, 1 TB gp3
+at the default 125 MiB/s) for a 41 GB differential archive at 1/1:
+
+| Phase | Time | Bound by |
+|---|---|---|
+| Checksum | ~5 min | disk read |
+| Extraction | 11m10s | **disk throughput**: ~65 MB/s read + ~65 MB/s write, the gp3 125 MiB/s cap, util ~88 % |
+| Image walk, 587 images | 16m51s | request latency: CPU ~57 % busy (Quay gunicorn ~40 % of a core), disk and network idle |
+
+Parallelism can only help the walk. Shrinking the archive
+([09-day2-delta.md](09-day2-delta.md#why-a-differential-archive-can-be-far-bigger-than-what-changed))
+or raising the volume's throughput is what shortens extraction.
+
 ---
 
 ## What this generates

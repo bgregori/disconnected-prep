@@ -72,6 +72,106 @@ channel carries many bundle versions and the Argo CD images are sizeable.
 The saving is real but it is proportional to what actually changed — do not
 promise a customer that every delta is small.
 
+### Why a differential archive can be far bigger than what changed
+
+oc-mirror v2 archives its whole `working-dir`, and
+`working-dir/operator-catalogs/<catalog>/<digest>/` keeps a copy of every
+catalog digest it has ever pulled: the catalog image plus one filtered
+catalog per configuration, about 3 GB for `redhat-operator-index` and 2.5 GB
+for `certified-operator-index`. Nothing prunes them. A floating catalog tag
+(`:v4.22`) resolves to a new digest whenever Red Hat republishes the index,
+several times a day, so every such run adds another copy, and every later
+archive carries all of them.
+
+Measured: a top-up of three images (stage 8 of a cumulative configuration)
+produced a **41 GB** archive. Its contents:
+
+| Part of the archive | Size |
+|---|---|
+| `working-dir/operator-catalogs/` — 11 catalog digests from 7 runs | **35.7 GB** |
+| `docker/registry/v2/blobs` — the actual new blobs | 4.9 GB |
+| graph data, release metadata, logs | 0.6 GB |
+
+The 4.9 GB of real content was `rhel9/rhel-bootc` rebuilt upstream under the
+same tag (2.1 GB), `ubi9/go-toolset` (1.3 GB), the two republished catalog
+images (1.1 GB), `rhel9/support-tools` (0.2 GB), syft and ubi-micro. The
+incremental history worked as designed; the dead catalogs came on top.
+
+The archive grew run by run the same way (25 → 29 → 35 → 41 GB for stages
+5–8), and the push pays for it twice: the registry host extracts every byte
+before it pushes anything (11 minutes for 41 GB on a 2 vCPU host with a gp3
+volume).
+
+`20-mirror-to-disk.sh` now deletes `working-dir/operator-catalogs/` before
+each run (`PRUNE_CATALOG_WORKDIR="true"`, the default). oc-mirror pulls the
+current catalog again, which took under a minute for both catalogs, and the
+archive carries just that one (~6 GB). To also stop catalog churn from
+pulling new operator versions into a top-up, pin the catalogs by digest in
+the profiles (`redhat-operator-index@sha256:...`) and move the pin
+deliberately.
+
+### Top up a few images (delta-only mode)
+
+A differential run still **walks every image** in the cumulative
+configuration: the stage 8 run spent 34 minutes checking ~590 images to
+find three new ones, and the push walks the same ~590 again (17 minutes at
+1/1). For a top-up of a handful of `additionalImages`, compose a
+configuration of only those and mirror it in its own workspace:
+
+```sh
+# ===== RUN ON: CONNECTED BASTION =====
+# 1. a delta config: the named profiles' additionalImages, plus any --image
+./scripts/12-compose-imageset.sh --delta ld-supply-chain-tasks \
+  --image registry.redhat.io/ubi9/ubi-micro:latest
+#    -> ${DELTA_IMAGESET_CONFIG} (config/imageset-delta.yaml)
+
+# 2. mirror it under a NEW tag
+DELTA=true EXPORT_TAG=2026-11-25_topup-syft ./scripts/20-mirror-to-disk.sh
+
+# 3. package and transfer as usual (archive, config, SHA256SUMS, DELTA marker)
+EXPORT_TAG=2026-11-25_topup-syft ./scripts/30-package-transfer.sh
+```
+
+```sh
+# ===== RUN ON: REGISTRY HOST =====
+EXPORT_TAG=2026-11-25_topup-syft ./scripts/60-push-to-registry.sh
+```
+
+What the scripts do differently in delta mode:
+
+- **Its own workspace.** oc-mirror writes to `${DELTA_MIRROR_OUT}`
+  (`mirror-out-delta/`), not `${MIRROR_OUT}`; the layer cache is shared.
+- **Seeded history.** Before the run the full workspace's newest
+  `.history-*` file is copied into the delta workspace, so the archive holds
+  only blobs no earlier archive carried — the same contract as any
+  differential archive: the registry host's cache supplies the rest. After
+  the run the delta's history is copied back, so the next full run does not
+  ship those blobs again.
+- **A `DELTA` marker in the export.** `60-push-to-registry.sh` then pushes
+  with the import's own (delta) configuration, never the full one.
+- **Renamed mirror sets.** oc-mirror names its sets `idms-generic-0`,
+  `itms-generic-0` on every run. Applied as generated, a delta's set would
+  **replace** the cumulative one and the cluster would lose every other
+  mirror entry. The push suffixes the names with the tag
+  (`idms-generic-0-2026-11-25-topup-syft`) so they are added alongside.
+- **additionalImages only.** The composer and the mirror step refuse
+  platform and operator content. A delta's push would publish a catalog
+  filtered down to the delta's packages over the tag the cluster's
+  CatalogSource reads. Operators go through the full composition.
+- **The full configuration stays the source of truth.** Add the same
+  profiles to the full composition as well, so the next full run
+  (and a rebuild from scratch) still describes everything the registry
+  holds.
+
+Measured, four digest-pinned images already in the registry (the
+mechanics, with nothing new to move):
+
+| | Full differential (stage 8) | Delta mode |
+|---|---|---|
+| Mirror-to-disk | 34m15s | **56 s** |
+| Archive | 41 GB | **30 MB** |
+| Push (registry host), 1/1 | 28m01s (11m10s extraction, 16m51s walk) | **1m28s** (58 s extraction, 9 s walk) |
+
 > Working without this repo? Skip to
 > [the whole cycle by hand](#the-whole-cycle-by-hand) — the same six
 > commands, written out.

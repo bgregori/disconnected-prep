@@ -138,7 +138,9 @@ copies run in parallel and compete to create the namespace. Confirm with
 `podman logs quay-app | grep ' 405 '` — the failures are all `pull,push`
 scope on the same one or two new repositories, against thousands of 200s.
 Re-run the push; the namespaces now exist. The script retries once by
-itself.
+itself. To avoid it in the first place, pre-create the repositories
+(`./scripts/58-precreate-repos.sh`, or `PRECREATE_REPOS="true"`; see
+[06-push-to-registry.md](06-push-to-registry.md#pre-create-repositories)).
 
 Seen on every attempt: the client is using the OAuth2 `POST` token flow,
 which Quay answers with 405. Check the auth file holds plain credentials
