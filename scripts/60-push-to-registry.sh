@@ -25,9 +25,19 @@ FROM_DIR="$(cd "${IMPORTS_DIR}/${EXPORT_TAG}" 2>/dev/null && pwd)" \
 compgen -G "${FROM_DIR}/mirror_*.tar" >/dev/null \
   || die "No mirror_*.tar in ${FROM_DIR}"
 
-CFG="${IMAGESET_CONFIG}"
-[[ -f "${CFG}" ]] || CFG="${FROM_DIR}/imageset-config.yaml"
-[[ -f "${CFG}" ]] || die "No ImageSetConfiguration found (checked ${IMAGESET_CONFIG} and ${FROM_DIR})"
+# A delta top-up (20-mirror-to-disk.sh with DELTA=true) is pushed with its own
+# configuration, never the full one: the full one would walk every image again.
+DELTA_IMPORT=false
+if [[ -f "${FROM_DIR}/DELTA" ]]; then
+  DELTA_IMPORT=true
+  CFG="${FROM_DIR}/imageset-config.yaml"
+  [[ -f "${CFG}" ]] || die "Delta import without ${CFG}"
+  info "DELTA import: $(cat "${FROM_DIR}/DELTA")"
+else
+  CFG="${IMAGESET_CONFIG}"
+  [[ -f "${CFG}" ]] || CFG="${FROM_DIR}/imageset-config.yaml"
+  [[ -f "${CFG}" ]] || die "No ImageSetConfiguration found (checked ${IMAGESET_CONFIG} and ${FROM_DIR})"
+fi
 info "Using ImageSetConfiguration: ${CFG}"
 
 # Integrity first. A truncated archive fails hours into the push.
@@ -63,6 +73,15 @@ extra=()
 [[ "${USE_MAX_NESTED_PATHS:-false}" == "true" ]] && extra+=(--max-nested-paths "${MAX_NESTED_PATHS:-2}")
 
 advise_tmux push
+
+# Create every destination organization and repository first, one at a time,
+# so the parallel per-architecture copies of a manifest list have nothing to
+# race on (the 405 below). Best effort: on failure the push still creates
+# repositories itself, as it always did.
+if [[ "${PRECREATE_REPOS:-false}" == "true" ]]; then
+  "$(dirname "$0")/58-precreate-repos.sh" \
+    || warn "Pre-creating repositories failed; continuing (the push creates them itself)."
+fi
 
 info "Pushing to docker://$(registry_ref)"
 # umask relaxed: oc-mirror writes cluster-resources that other accounts read.
@@ -143,6 +162,22 @@ EOF
 fi
 
 CR="${FROM_DIR}/working-dir/cluster-resources"
+
+# oc-mirror names its mirror sets idms-generic-0, itms-generic-0, ... in every
+# run. Applied as generated, a delta's set REPLACES the cumulative one of the
+# same name and the cluster loses every other mirror entry. Suffix the names
+# with the tag so the delta's sets are added beside the existing ones.
+if [[ "${DELTA_IMPORT}" == "true" && -d "${CR}" ]]; then
+  slug="$(printf '%s' "${EXPORT_TAG}" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9-' '-' | sed 's/^-*//; s/-*$//')"
+  for f in "${CR}"/idms-*.yaml "${CR}"/itms-*.yaml; do
+    [[ -f "${f}" ]] || continue
+    grep -q -- "-${slug}\$" "${f}" && continue
+    run sed -i -E "s/^(  name: (idms|itms)-[a-z]+-[0-9]+)\$/\1-${slug}/" "${f}"
+  done
+  info "Delta mirror sets renamed with suffix -${slug}:"
+  grep -h '^  name:' "${CR}"/idms-*.yaml "${CR}"/itms-*.yaml 2>/dev/null | sed 's/^/    /' >&2 || true
+fi
+
 if [[ -d "${CR}" ]] && [[ -n "$(ls -A "${CR}" 2>/dev/null)" ]]; then
   ok "Cluster resources generated:"
   ls -1 "${CR}" >&2

@@ -40,6 +40,9 @@ run_sh() {
 
 # --- configuration ---------------------------------------------------------
 
+ENV_OVERRIDABLE="EXPORT_TAG PARALLEL_IMAGES PARALLEL_LAYERS M2D_PARALLEL_IMAGES M2D_PARALLEL_LAYERS
+  PRECREATE_REPOS PRUNE_CATALOG_WORKDIR DELTA_IMAGESET_CONFIG DELTA_MIRROR_OUT"
+
 load_env() {
   local env_file="${REPO_ROOT}/config/prep.env"
   [[ -f "${env_file}" ]] || die "Missing ${env_file}. Copy config/prep.env.example and edit it."
@@ -52,8 +55,25 @@ load_env() {
   # would silently reconfigure oc-mirror's internal registry.
   # Every value here is passed to tools as an explicit flag, so shell-local
   # scope is sufficient.
+  # Per-run knobs given on the command line win over the file. The documented
+  # forms `EXPORT_TAG=<tag> ./scripts/60-push-to-registry.sh` and
+  # `PARALLEL_IMAGES=2 ... ./scripts/60-push-to-registry.sh` used to be
+  # silently overridden by plain assignments in prep.env -- once pointing a
+  # run at the previous run's tag.
+  local v saved=()
+  for v in ${ENV_OVERRIDABLE}; do
+    [[ -n "${!v:-}" ]] && saved+=("${v}=${!v}")
+  done
   # shellcheck disable=SC1090
   source "${env_file}"
+  local kv
+  for kv in ${saved[@]+"${saved[@]}"}; do
+    v="${kv%%=*}"
+    if [[ "${!v:-}" != "${kv#*=}" ]]; then
+      info "${v}=${kv#*=} from the environment (prep.env says ${!v:-<unset>})"
+      printf -v "${v}" '%s' "${kv#*=}"
+    fi
+  done
   # OCP_AIRGAP_ROOT resolves from the environment first (prep.env uses :-),
   # so an exported value from /etc/profile.d wins over the file's default.
   # Print what it resolved to: two sources, one path, and the transcript
