@@ -1,7 +1,8 @@
 # Quay returns 405 on `GET /v2/auth` during a large push
 
 **Status:** reproduced on three independent clean builds. Root cause not
-isolated. Filed here so the evidence is not lost; see *Open questions*
+isolated. **Avoided** in a 519-image push at 4/4 by pre-creating every
+repository first (see *Pre-created repositories at 4/4*, 2026-12-01). Filed here so the evidence is not lost; see *Open questions*
 before sending this anywhere.
 
 ## Summary
@@ -101,6 +102,53 @@ before it. Wall clock went from ~21m to 22m53s — about 8%.
 That is the strongest evidence in this report. Concurrency is necessary to
 trigger the fault, and no other variable changed: same payload, same
 oc-mirror build, same Quay version, same host shape, same hardening.
+
+## Pre-created repositories at 4/4: zero 405s (2026-12-01)
+
+A sixth run tested the hypothesis that the 405s which turn into **failed
+images** are the ones on repositories being created during the push, and
+that pre-creating every repository lets the push run concurrently.
+
+| | |
+|---|---|
+| Quay | `quay-rhel8:v3.8.12` (mirror-registry 1.3.x), the same version as above |
+| Host | RHEL 9.8, FIPS enabled, SELinux enforcing, STIG-hardened, t3.large |
+| Client | `oc-mirror` v2, `4.22.0-202611031655.p2.g7860a5e` |
+| Content | OpenShift 4.22.22 payload + 23 operator packages from two catalogs + 23 additional images: **519 images**, 116 GB archive |
+| Pre-create | `PRECREATE_REPOS=true`: `58-precreate-repos.sh` created all **290** destination repositories (and their organizations) serially through the Quay API, in about 35 s |
+| Push | `--parallel-images 4 --parallel-layers 4` |
+
+Result, from `podman logs --since <push start> quay-app`:
+
+```
+GET /v2/auth   5036 requests   5036 x 200   0 x 405
+any 405 anywhere in the Quay log during the push: 0
+
+✓ 193 / 193 release images mirrored successfully
+✓ 303 / 303 operator images mirrored successfully
+✓ 23 / 23 additional images mirrored successfully
+```
+
+No `mirroring_errors_*.txt` was written and `60-push-to-registry.sh` did not
+trigger its automatic retry. Every earlier concurrent push (four runs, at
+4/5) had 2-10 405s.
+
+Timing: archive extraction 32 min (independent of parallelism), copy 75 min
+for ~116 GB (~26 MB/s). The 1/1 run above copied ~29 GB in 22m53s
+(~21 MB/s), so 4/4 is roughly 20-25 % faster in the copy phase on this
+host; the 2-vCPU registry host is the likely limit, not the client.
+
+What this does and does not show:
+
+- It supports the reading that ties *failed images* to repository creation:
+  with nothing left to create, the concurrent push had no failures at all,
+  and in this run no 405s either.
+- It does not explain the fourth run's 405s against the long-existing
+  `openshift/release` (those were absorbed; no image failed). One clean run
+  is not proof that 405s cannot occur on existing repositories under load.
+- Practical answer to open question 4: pre-create, then push concurrently.
+  Keep the automatic retry as the safety net and re-run this measurement on
+  later pushes before changing the default from 1/1.
 
 ## Not reproducible by
 
