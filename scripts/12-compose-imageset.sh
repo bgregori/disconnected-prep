@@ -4,6 +4,11 @@
 #
 #   ./scripts/12-compose-imageset.sh virtualization compliance-stig storage-lvms
 #   ./scripts/12-compose-imageset.sh --delta my-new-images --image registry.redhat.io/ubi9/ubi-micro:latest
+#   ./scripts/12-compose-imageset.sh storage-lvms ../my-overlay/profiles/my-operator.yaml
+#
+# A profile is a name from imageset-configs/profiles/ or a path to a fragment
+# file of your own (anything containing a "/" or ending in .yaml), so a project
+# can keep its own pinned profiles next to its code instead of in this repo.
 #
 # Assembles base-platform.yaml plus the named profiles into a single
 # ImageSetConfiguration at ${IMAGESET_CONFIG}.
@@ -58,7 +63,7 @@ if [[ "${1:-}" == "--delta" ]]; then
   OUT_CONFIG="${DELTA_IMAGESET_CONFIG}"
 elif (( $# == 0 )); then
   cat >&2 <<EOF
-Usage: $0 <profile> [profile...]
+Usage: $0 <profile|path> [profile|path...]
        $0 --delta [profile...] [--image <ref>...]
 
 base-platform.yaml is always included. Available profiles:
@@ -88,8 +93,12 @@ if [[ "${DELTA}" == "false" ]]; then
   OUT_CONFIG="${IMAGESET_CONFIG}"
 fi
 
+# A name resolves in PROFILE_DIR; a path (contains "/" or ends in .yaml) is used as given.
+profile_file() {
+  if [[ "$1" == */* || "$1" == *.yaml ]]; then printf '%s\n' "$1"; else printf '%s\n' "${PROFILE_DIR}/$1.yaml"; fi
+}
 for p in "$@"; do
-  [[ -f "${PROFILE_DIR}/${p}.yaml" ]] || die "No such profile: ${p} (run with no arguments to list)"
+  [[ -f "$(profile_file "${p}")" ]] || die "No such profile: ${p} (a name from imageset-configs/profiles/ or a path to a fragment; run with no arguments to list)"
 done
 
 run mkdir -p "$(dirname "${OUT_CONFIG}")"
@@ -106,7 +115,7 @@ fi
 export OCP_CHANNEL OCP_VERSION OCP_ARCH OCP_MINOR
 
 files=("${BASE}")
-for p in "$@"; do files+=("${PROFILE_DIR}/${p}.yaml"); done
+for p in "$@"; do files+=("$(profile_file "${p}")"); done
 
 EXTRA_IMAGES_TEXT="$(printf '%s\n' ${EXTRA_IMAGES[@]+"${EXTRA_IMAGES[@]}"})"
 export DELTA EXTRA_IMAGES_TEXT

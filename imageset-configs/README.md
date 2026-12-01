@@ -10,6 +10,12 @@ Composable fragments assembled into a single ImageSetConfiguration by
 
 `base-platform.yaml` is always included.
 
+A profile can also be a path to a fragment you keep elsewhere (anything containing a `/` or ending in `.yaml`), so a project can carry its own pinned profiles without adding them here:
+
+```sh
+./scripts/12-compose-imageset.sh storage-lvms ../my-project/mirror/imageset-profiles/my-operator.yaml
+```
+
 ---
 
 ## Profiles
