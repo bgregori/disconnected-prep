@@ -31,7 +31,10 @@ require_cmds oc python3
 
 OCP_MINOR="${OCP_MINOR:-${OCP_VERSION%.*}}"
 CATALOG="${CATALOG:-registry.redhat.io/redhat/redhat-operator-index:v${OCP_MINOR}}"
-FBC_DIR="${FBC_DIR:-${OCP_AIRGAP_ROOT:-$HOME/ocp-airgap}/catalog-cache/${OCP_MINOR}}"
+# Keyed on the catalog as well as the minor version: setting CATALOG to the
+# certified or community index used to read the cached Red Hat index silently.
+_catalog_key="${CATALOG##*/}"; _catalog_key="${_catalog_key%%:*}"
+FBC_DIR="${FBC_DIR:-${OCP_AIRGAP_ROOT:-$HOME/ocp-airgap}/catalog-cache/${OCP_MINOR}/${_catalog_key}}"
 
 # --- fetch the catalog once ------------------------------------------------
 
